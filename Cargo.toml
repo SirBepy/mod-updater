@@ -1,0 +1,41 @@
+[package]
+name = "mod-updater"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Tiny Windows tray app that keeps a Minecraft mod folder in sync with a manifest URL"
+rust-version = "1.80"
+
+[lib]
+name = "mod_updater"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mod-updater"
+path = "src/main.rs"
+
+# Versions are pinned exactly: a dependency bump is a deliberate, re-audited change.
+[dependencies]
+serde = { version = "=1.0.229", default-features = false, features = ["derive", "std"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.3"
+windows-sys = { version = "=0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
