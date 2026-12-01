@@ -370,7 +370,8 @@ fn hostile_manifest_cannot_write_or_delete_outside_the_game_folder() {
     std::fs::create_dir_all(game.join("mods")).unwrap();
     std::fs::write(base.join("precious.jar"), b"outside").unwrap();
     let man = publish(&srv, "1.0.0", &[("mods/ok.jar", b"fine")], &[]);
-    for evil in ["../precious.jar", "mods/../../precious.jar", "..\\precious.jar"] {
+    // Backslashes are doubled so the JSON stays valid and the path check is what rejects it.
+    for evil in ["../precious.jar", "mods/../../precious.jar", "..\\\\precious.jar", "C:/precious.jar", "versions/x/x.jar"] {
         let bad = man.replace("mods/ok.jar", evil);
         assert!(manifest::parse(bad.as_bytes(), &loose()).is_err(), "install path {evil}");
         let bad = man.replace("\"remove\":[]", &format!("\"remove\":[\"{evil}\"]"));

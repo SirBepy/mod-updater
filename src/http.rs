@@ -50,7 +50,7 @@ pub fn parse_url(s: &str) -> Result<Url, String> {
         ),
         None => (authority, if secure { 443 } else { 80 }),
     };
-    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
         return Err(format!("bad host in URL: {s}"));
     }
     Ok(Url { secure, host: host.to_ascii_lowercase(), port, path })
@@ -134,19 +134,25 @@ pub fn fetch(
             return Err(last_error("open request"));
         }
         let redirects: u32 = MAX_REDIRECTS;
-        WinHttpSetOption(
+        if WinHttpSetOption(
             req.0,
             WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS,
             &redirects as *const u32 as *const c_void,
             4,
-        );
+        ) == 0
+        {
+            return Err(last_error("set redirect limit"));
+        }
         let policy_flag: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(
+        if WinHttpSetOption(
             req.0,
             WINHTTP_OPTION_REDIRECT_POLICY,
             &policy_flag as *const u32 as *const c_void,
             4,
-        );
+        ) == 0
+        {
+            return Err(last_error("set redirect policy"));
+        }
 
         if WinHttpSendRequest(req.0, null(), 0, null(), 0, 0, 0) == 0 {
             return Err(last_error("send request"));
@@ -173,18 +179,20 @@ pub fn fetch(
         }
 
         // A redirect chain must not have ended on a URL the policy forbids.
-        let mut buf = [0u16; 2048];
+        // Fails closed: if the final URL cannot be read, the download is refused.
+        let mut buf = vec![0u16; 8192];
         let mut blen: u32 = (buf.len() * 2) as u32;
         if WinHttpQueryOption(
             req.0,
             WINHTTP_OPTION_URL,
             buf.as_mut_ptr() as *mut c_void,
             &mut blen,
-        ) != 0
+        ) == 0
         {
-            let fin = crate::win::from_wide(&buf);
-            validate_url(&fin, policy).map_err(|e| format!("redirected to a forbidden URL: {e}"))?;
+            return Err(last_error("read final URL"));
         }
+        let fin = crate::win::from_wide(&buf);
+        validate_url(&fin, policy).map_err(|e| format!("redirected to a forbidden URL: {e}"))?;
 
         let mut clen: u32 = 0;
         let mut l: u32 = 4;

@@ -24,7 +24,7 @@ run. Choose *More info* then *Run anyway*. You can verify the download against
 | Action | What happens |
 | --- | --- |
 | Starts | One automatic check. A toast appears only if something was updated. |
-| Left-click | Check now; install if newer. Toast: "Updated Claude SMP to 1.9.8, restart the game to use it" or "Already up to date". |
+| Left-click | Check now (a click during the startup check still gets its toast); install if newer. Toast: "Updated Claude SMP to 1.9.8, restart the game to use it" or "Already up to date". |
 | Right-click | Menu (below). |
 
 Tooltip: `Mod Updater: up to date`, `update available`, `updating` (or `last check failed (see log)`).
@@ -116,14 +116,16 @@ A `remove` glob never deletes a file the manifest installs (so `mods/classes-tre
 folder is rolled back to match and the toast says so.
 
 **Allowed paths.** A path must be relative, have no `..`, `.`, empty, `\`, `:` or drive parts, no
-Windows device names (`CON`, `NUL`...), and a file name with an allowed extension:
+Windows device names (`CON`, `NUL`...), and live in one of three folders with an allowed extension:
 
-- `.jar` anywhere (normally `mods/`),
-- `json json5 toml properties cfg conf yml yaml txt ini` under `config/`,
-- `.zip` under `resourcepacks/`.
+- `mods/`: `.jar`,
+- `config/`: `json json5 toml properties cfg conf yml yaml txt ini`,
+- `resourcepacks/`: `.zip`.
 
-Everything else (`.exe`, `.dll`, `.bat`, ...) is rejected when the manifest is read, and `remove`
-patterns must have a literal allowed extension, so `mods/*` is refused. Nothing the updater downloads is
+Everything else (other folders such as `versions/` or `libraries/`, `.exe`, `.dll`, `.bat`, ...) is
+rejected when the manifest is read. `remove` patterns follow the same rules, must have a literal
+allowed extension, and need at least 3 literal characters before the first wildcard, so `mods/*` and
+`mods/*.jar` are refused but `mods/classes-tree-*.jar` is fine. Nothing the updater downloads is
 ever executed.
 
 ### Hosting a manifest for another modpack
@@ -180,16 +182,16 @@ a completed check, over 30 s of idle:
 
 | | |
 | --- | --- |
-| EXE size | 292,864 bytes (286 KB) |
-| Working set | 1.04 MB at start of the window, 1.12 MB at the end |
-| Private working set | 0.58 MB (private bytes committed: 2.5 MB) |
-| CPU time used | 0 ms over 30.2 s |
-| Threads / handles | 7 / 218 |
+| EXE size | 293,888 bytes (287 KB) |
+| Working set | 0.82 MB at the end of a 30 s idle window (1.0 to 1.1 MB in an earlier run) |
+| Private working set | 0.58 MB (earlier run; private bytes committed: 2.5 MB) |
+| CPU time used | 0 ms over 30 s, both runs |
+| Threads / handles | 7 / 218 (earlier run) |
 
 ## Build and test
 
 ```
-cargo test                       # 33 unit tests + 10 integration tests
+cargo test                       # 35 unit tests + 10 integration tests
 cargo test -- --ignored          # also hits the real internet (HTTPS + redirect)
 cargo build --release            # target\release\mod-updater.exe
 ```

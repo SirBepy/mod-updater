@@ -52,6 +52,7 @@ enum Tip {
 static PATHS: OnceLock<AppPaths> = OnceLock::new();
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MANUAL: AtomicBool = AtomicBool::new(false);
+static QUIT_AFTER: AtomicBool = AtomicBool::new(false);
 static TIP: AtomicU8 = AtomicU8::new(Tip::Updating as u8);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static RESULT: Mutex<Option<Result<Outcome, String>>> = Mutex::new(None);
@@ -202,6 +203,10 @@ fn ensure_config_file() {
 
 unsafe fn start_check(hwnd: HWND, manual: bool) {
     if BUSY.swap(true, Ordering::SeqCst) {
+        // A click during the startup check still gets its toast when that check ends.
+        if manual {
+            MANUAL.store(true, Ordering::SeqCst);
+        }
         return;
     }
     MANUAL.store(manual, Ordering::SeqCst);
@@ -244,6 +249,10 @@ unsafe fn on_done(hwnd: HWND) {
     };
     TIP.store(tip as u8, Ordering::SeqCst);
     put_icon(hwnd, false);
+    if QUIT_AFTER.load(Ordering::SeqCst) {
+        DestroyWindow(hwnd);
+        return;
+    }
     if let Some(m) = message {
         toast(hwnd, &m);
     }
@@ -330,9 +339,13 @@ unsafe fn handle_command(hwnd: HWND, cmd: usize, cands: &[detect::Candidate]) {
         }
         ID_OPEN => open_mods_folder(hwnd),
         ID_QUIT => {
-            let n = nid(hwnd);
-            Shell_NotifyIconW(NIM_DELETE, &n);
-            PostQuitMessage(0);
+            if BUSY.load(Ordering::SeqCst) {
+                // Exiting mid-install could strand backed-up files; quit once the check ends.
+                QUIT_AFTER.store(true, Ordering::SeqCst);
+                toast(hwnd, "Finishing the current update, then quitting");
+            } else {
+                DestroyWindow(hwnd);
+            }
         }
         id if id >= ID_GAME_BASE => {
             if let Some(c) = cands.get(id - ID_GAME_BASE) {

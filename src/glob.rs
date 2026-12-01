@@ -97,7 +97,7 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["classes-tree-1.0.0.jar", "classes-tree-1.0.1.jar"]);
         assert!(expand(&root, &["../x/*.jar".to_string()]).is_err());
-        assert!(expand(&root, &["nonexistent/*.jar".to_string()]).unwrap().is_empty());
+        assert!(expand(&root, &["config/missing-*.json".to_string()]).unwrap().is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 }

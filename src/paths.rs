@@ -53,6 +53,11 @@ fn segments(path: &str, allow_wildcards: bool) -> Result<Vec<&str>, String> {
 }
 
 fn extension_allowed(top: &str, file_name: &str) -> Result<(), String> {
+    // Only these folders may be touched: launcher and game jars (versions/, libraries/) and
+    // the updater's own `.modupdater` work area stay out of reach of a manifest.
+    if !["mods", "config", "resourcepacks"].contains(&top.to_ascii_lowercase().as_str()) {
+        return Err(format!("only mods/, config/ and resourcepacks/ can be managed, not {top}/"));
+    }
     let ext = match file_name.rsplit_once('.') {
         Some((_, e)) => e.to_ascii_lowercase(),
         None => return Err(format!("file has no extension: {file_name}")),
@@ -88,6 +93,11 @@ pub fn validate_remove_pattern(pattern: &str) -> Result<(), String> {
         return Err(format!("remove pattern must be inside a folder: {pattern}"));
     }
     let name = segs[segs.len() - 1];
+    // `mods/*.jar` would delete every mod the player added themselves.
+    let literal_prefix = name.chars().take_while(|c| *c != '*' && *c != '?').count();
+    if name.contains(['*', '?']) && literal_prefix < 3 {
+        return Err(format!("remove pattern needs at least 3 literal characters before the wildcard: {pattern}"));
+    }
     if let Some((_, ext)) = name.rsplit_once('.') {
         if ext.contains('*') || ext.contains('?') {
             return Err(format!("wildcard in extension not allowed: {pattern}"));
@@ -156,6 +166,25 @@ mod tests {
         assert!(validate_install_path("config/x.ps1").is_err());
         assert!(validate_install_path("resourcepacks/x.jar").is_err());
         assert!(validate_install_path("shaderpacks/x.zip").is_err());
+    }
+
+    #[test]
+    fn only_managed_folders() {
+        for bad in ["versions/1.21/1.21.jar", "libraries/x.jar", ".modupdater/stage/0.jar", "saves/w/x.json"] {
+            assert!(validate_install_path(bad).is_err(), "should reject {bad:?}");
+        }
+        assert!(validate_remove_pattern("versions/old-*.jar").is_err());
+        assert!(validate_remove_pattern(".modupdater/old-*.jar").is_err());
+        assert!(validate_remove_pattern("MODS/old-*.jar").is_ok());
+    }
+
+    #[test]
+    fn remove_pattern_needs_literal_prefix() {
+        assert!(validate_remove_pattern("mods/*.jar").is_err());
+        assert!(validate_remove_pattern("mods/a*.jar").is_err());
+        assert!(validate_remove_pattern("mods/??.jar").is_err());
+        assert!(validate_remove_pattern("mods/abc*.jar").is_ok());
+        assert!(validate_remove_pattern("mods/exact-name.jar").is_ok());
     }
 
     #[test]
