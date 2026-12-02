@@ -4,7 +4,7 @@ A tiny Windows tray app that keeps a Minecraft mod folder in sync with a **manif
 Click the icon: it checks, downloads what is new, verifies it, and swaps it in. Point it at a
 different manifest and it works for any modpack.
 
-- One self-contained EXE, about 290 KB, no installer, no runtime to install.
+- One self-contained EXE, about 330 KB, no installer, no runtime to install.
 - Idle cost: about 1 MB of RAM and 0 CPU. There is no timer and no polling; the process sleeps
   in the Windows message loop until you click it (numbers below).
 - Windows 10 / 11 only.
@@ -23,28 +23,32 @@ run. Choose *More info* then *Run anyway*. You can verify the download against
 
 | Action | What happens |
 | --- | --- |
-| Starts | One automatic check. A toast appears only if something was updated. |
-| Left-click | Check now (a click during the startup check still gets its toast); install if newer. Toast: "Updated Claude SMP to 1.9.8, restart the game to use it" or "Already up to date". |
+| Starts | One automatic check. A toast appears if something was updated or something is wrong. |
+| Left-click | Check now (a click during the startup check still gets its toast); install if newer. Toast: "Updated Claude SMP to 1.9.8 in Modrinth: Claude-SMP-26.3 (auto), restart the game to use it" or "Already up to date". |
 | Right-click | Menu (below). |
 
-Tooltip: `Mod Updater: up to date`, `update available`, `updating` (or `last check failed (see log)`).
+Tooltip: `Mod Updater: up to date`, `update available`, `updating`, or `Mod Updater failed: <reason>`.
 The icon colour follows it: green, orange, blue, red.
 
 Menu:
 
+- **Last check failed: ...**: only when something is wrong, the reason in words at the top of the menu.
+  Click it for the full message and the log. Clicking the failure notification opens the menu too.
 - **Check for updates now**: same as left-click.
 - **Last updated: 2026-12-01 20:00:22 (1.9.9)**: when and which version was last installed (or `never`).
-  A `Pending` line appears when an update is waiting on a locked file.
+- **Updating: Modrinth: Claude-SMP-26.3 (auto)**: the folder the last check worked on.
+- **Choose game folder...**: a normal Windows folder picker. Picking the `mods` folder itself is fine.
+- **Game folder**: **Automatic** (default), or one of the launcher folders found.
+- **Open mods folder**, **Open log**
 - **Settings...**: opens `config.json` in your default editor (no settings window; see below).
-- **Game folder**: lists the Modrinth App profiles, Prism instances and `.minecraft` it found; click one
-  to use it. The current one is ticked.
 - **Start with Windows**: toggles a `HKCU\...\Run` entry (no admin needed).
-- **Open mods folder**
 - **Quit**
 
-If the game is running and a jar is locked, nothing is changed, the menu shows *Pending: close the
-game, then check again*, and the next click retries. The old and new version of a mod are never left
-side by side.
+If the game is running and a jar is locked, nothing is changed, the menu says which file is in the way,
+and the next click retries. The old and new version of a mod are never left side by side.
+
+Updating from an older `mod-updater.exe`: **Quit** it first (only one instance runs), replace the file,
+start it. Existing settings keep working.
 
 ## Configuration
 
@@ -66,16 +70,27 @@ Files live in `%APPDATA%\ModUpdater\` (set `MOD_UPDATER_HOME` to use another fol
 ```
 
 - `manifest_url`: the manifest to follow. Use any HTTPS URL, for example a GitHub raw link.
-- `game_dir`: the folder that contains `mods/`. Leave empty to autodetect (below), or set it
-  (use `\\` or `/` in JSON), e.g. `C:\\Users\\you\\AppData\\Roaming\\.minecraft`.
-- `instance_hint`: autodetect picks the launcher instance whose name contains this text, ignoring case
-  and treating `-`/`_` as spaces (Modrinth names folders like `Claude-SMP-26.3`). With several
-  matches the shortest name wins. If empty, the manifest's `name` is used instead.
+- `game_dir`: the folder that contains `mods/`. Leave empty for automatic (below). **Choose game
+  folder...** fills it in for you; by hand, write `/` or `\\`, never a single `\`.
+- `instance_hint`: part of the pack's instance name, ignoring case and treating `-`/`_` as spaces.
+  Only used where a launcher does not say what an instance runs. If empty, the manifest's `name`.
 - `allow_insecure_loopback`: testing only. Allows plain `http://` to `127.0.0.1` / `localhost`.
 
-Autodetect looks in `%APPDATA%\ModrinthApp\profiles\*`, `%APPDATA%\PrismLauncher\instances\*\minecraft`
-and `%APPDATA%\.minecraft`. It never guesses: no match means an error toast, and you pick a folder
-under **Game folder** or set `game_dir`. Plain `.minecraft` is only used if you pick it.
+### Automatic game folder
+
+With `game_dir` empty, every check picks **the most recently played instance that can take the pack**:
+one that already holds the pack's mods (these are preferred), or one running the pack's loader and
+Minecraft version (for "Claude SMP": Fabric 26.3). The choice is not written to the config, so it
+follows what you play. If nothing fits, the folder picker opens.
+
+| Launcher | Where | Last played, loader and version from |
+| --- | --- | --- |
+| Modrinth App | `%APPDATA%\ModrinthApp\profiles\*`, also a moved app directory | its `app.db`, read with Windows' own SQLite (instance and settings tables only) |
+| Prism Launcher | `%APPDATA%\PrismLauncher\instances\*` or its `InstanceDir` | `instance.cfg`, `mmc-pack.json` |
+| CurseForge | `%USERPROFILE%\curseforge\minecraft\Instances\*` | `minecraftinstance.json` |
+| Official launcher | `%APPDATA%\.minecraft` and profile game folders | `launcher_profiles.json` |
+
+Where a launcher records no play time, the age of `logs/latest.log` is used.
 
 ## Manifest format (schema 1)
 
@@ -100,6 +115,7 @@ under **Game folder** or set `game_dir`. Plain `.minecraft` is only used if you 
 | --- | --- |
 | `schema` | Must be `1`. Other values are refused. Unknown extra fields are ignored. |
 | `name` | Shown in toasts. Also the autodetect hint if `instance_hint` is empty. |
+| `minecraft`, `loader` | Optional, e.g. `"26.3"` and `"fabric"`: which instances can take the pack. Without them only instances holding the pack's mods or named like it are chosen ("Claude SMP" defaults to Fabric 26.3). |
 | `version` | Dotted version (`1.9.8`, `2.0.0-beta.1`). Shown in the menu and used to word the toast. |
 | `files[].path` | Relative to the game folder, `/` separators. See "Allowed paths". |
 | `files[].url` | `https` only. Redirects are followed (max 5, never downgraded to http). |
@@ -182,7 +198,7 @@ a completed check, over 30 s of idle:
 
 | | |
 | --- | --- |
-| EXE size | 293,888 bytes (287 KB) |
+| EXE size | 338,432 bytes (330 KB) for 0.1.1; the rows below were measured on 0.1.0 (0.1.1, 2026-12-02: 0.8 MB working set, 2.9 MB private) |
 | Working set | 0.82 MB at the end of a 30 s idle window (1.0 to 1.1 MB in an earlier run) |
 | Private working set | 0.58 MB (earlier run; private bytes committed: 2.5 MB) |
 | CPU time used | 0 ms over 30 s, both runs |
@@ -191,7 +207,7 @@ a completed check, over 30 s of idle:
 ## Build and test
 
 ```
-cargo test                       # 35 unit tests + 10 integration tests
+cargo test                       # unit and integration tests
 cargo test -- --ignored          # also hits the real internet (HTTPS + redirect)
 cargo build --release            # target\release\mod-updater.exe
 ```
@@ -210,6 +226,9 @@ python scripts/serve_for.py C:\tmp\pack 8765 600         # serves it for 10 minu
 powershell scripts\tray-drive.ps1 -Action left           # same as a left-click
 powershell scripts\tray-drive.ps1 -Action menu -Out menu.png
 ```
+
+Each `MOD_UPDATER_HOME` gets its own single-instance lock, so a test copy can run next to the installed
+one (pass `-ProcessId` to `tray-drive.ps1` then).
 
 ## Releasing
 

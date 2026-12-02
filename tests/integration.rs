@@ -1,8 +1,9 @@
 //! Runs the real install pipeline (WinHTTP client, staging, atomic swap) against an HTTP
 //! server on 127.0.0.1 serving generated manifests, into throwaway game folders.
 
-use mod_updater::config::{AppPaths, Config};
-use mod_updater::install::{apply, run_check, Outcome};
+use mod_updater::config::{self, AppPaths, Config};
+use mod_updater::detect::Roots;
+use mod_updater::install::{apply, run_check, run_check_in, Outcome};
 use mod_updater::manifest;
 use mod_updater::sha::hash_bytes;
 use mod_updater::state::{self, State};
@@ -343,10 +344,75 @@ fn run_check_end_to_end_with_config_and_state_files() {
     let strict = Config { allow_insecure_loopback: false, ..cfg.clone() };
     assert!(run_check(&strict, &app).is_err());
 
-    // Missing game folder is a clear error, not a created folder.
+    // Missing game folder asks the user for one, and does not create it.
     let nowhere = Config { game_dir: game.join("nope").to_string_lossy().into_owned(), ..cfg };
-    let err = run_check(&nowhere, &app).unwrap_err();
-    assert!(err.contains("game folder not found"), "{err}");
+    let out = run_check(&nowhere, &app).unwrap();
+    assert!(matches!(&out, Outcome::NeedGameDir(n) if n.reason.contains("game folder not found")), "{out:?}");
+    assert!(!game.join("nope").exists());
+}
+
+/// A friend's first run: the exact config v0.1.0 writes (empty `game_dir`), a profile
+/// whose name says nothing about the pack, and only the manifest to go on.
+#[test]
+fn empty_game_dir_updates_the_instance_that_holds_the_mod() {
+    let srv = Server::start();
+    let appdir = temp_dir("friend-app");
+    let user = temp_dir("friend user č");
+    let roots = Roots { appdata: user.join("Roaming"), home: user.clone() };
+    let mods = roots.appdata.join("ModrinthApp/profiles/Fabric 26.3/mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    std::fs::create_dir_all(roots.appdata.join("ModrinthApp/profiles/Another/mods")).unwrap();
+    std::fs::write(mods.join("classes-tree-1.0.0.jar"), b"old").unwrap();
+    let man = publish(&srv, "1.9.7", &[("mods/classes-tree-1.1.0.jar", b"new")], &["mods/classes-tree-*.jar"]);
+    srv.put("/manifest.json", man.replace("Test Pack", "Claude SMP").as_bytes());
+
+    let app = AppPaths::in_dir(&appdir);
+    std::fs::write(
+        &app.config,
+        format!(
+            r#"{{"manifest_url":"{}","game_dir":"","instance_hint":"Claude SMP","allow_insecure_loopback":true}}"#,
+            srv.url("/manifest.json")
+        ),
+    )
+    .unwrap();
+    let before = std::fs::read(&app.config).unwrap();
+    let out = run_check_in(&config::load(&app.config).unwrap(), &app, &roots).unwrap();
+    assert!(matches!(out, Outcome::Updated { .. }), "{out:?}");
+    assert_eq!(std::fs::read(mods.join("classes-tree-1.1.0.jar")).unwrap(), b"new");
+    assert!(!mods.join("classes-tree-1.0.0.jar").exists());
+    assert_eq!(std::fs::read(&app.config).unwrap(), before, "the automatic choice is not pinned into the config");
+    let st = state::load(&app.state);
+    assert_eq!(st.target_label.as_deref(), Some("Modrinth: Fabric 26.3 (auto)"));
+
+    // Nothing that could take the pack: ask, naming what was looked for.
+    let empty = Roots { appdata: temp_dir("nobody"), home: temp_dir("nobody-home") };
+    let out = run_check_in(&config::load(&app.config).unwrap(), &app, &empty).unwrap();
+    assert!(matches!(&out, Outcome::NeedGameDir(n) if n.reason.contains("No Minecraft folder found")), "{out:?}");
+}
+
+#[test]
+fn failures_say_what_is_wrong() {
+    let srv = Server::start();
+    let game = temp_dir("why");
+    let appdir = temp_dir("why-app");
+    srv.put("/portal", b"<!DOCTYPE html><html>log in to this Wi-Fi</html>");
+    let cfg = Config {
+        manifest_url: srv.url("/portal"),
+        game_dir: game.to_string_lossy().into_owned(),
+        allow_insecure_loopback: true,
+        ..Config::default()
+    };
+    let err = run_check(&cfg, &AppPaths::in_dir(&appdir)).unwrap_err();
+    assert!(err.contains("web page instead of the manifest"), "{err}");
+
+    let err = run_check(&Config { manifest_url: srv.url("/gone"), ..cfg }, &AppPaths::in_dir(&appdir)).unwrap_err();
+    assert!(err.contains("HTTP 404") && err.contains("/gone"), "{err}");
+
+    // A file where the mods folder should be.
+    std::fs::write(game.join("mods"), b"x").unwrap();
+    let man = publish(&srv, "1.0.0", &[("mods/a.jar", b"jar")], &[]);
+    let err = run(&man, &game, &mut State::default()).unwrap_err();
+    assert!(err.contains("is a file, but a folder is needed"), "{err}");
 }
 
 /// Real TLS through WinHTTP, including a cross-host https redirect (github.com ->

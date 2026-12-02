@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_MANIFEST_URL: &str = "https://mc.sirbepy.dev/updater/manifest.json";
 pub const DEFAULT_HINT: &str = "Claude SMP";
+/// What the "Claude SMP" pack runs on, for as long as its manifest does not say.
+pub const DEFAULT_MINECRAFT: &str = "26.3";
+pub const DEFAULT_LOADER: &str = "fabric";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
@@ -74,10 +77,25 @@ impl AppPaths {
 /// in a hand-edited config is reported instead of silently overwritten.
 pub fn load(path: &Path) -> Result<Config, String> {
     match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("config.json is not valid JSON: {e}")),
+        Ok(b) => parse(&b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(format!("cannot read config.json: {e}")),
     }
+}
+
+fn parse(bytes: &[u8]) -> Result<Config, String> {
+    // Some Windows editors save UTF-8 with a byte order mark, which JSON does not allow.
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let mut cfg: Config = serde_json::from_slice(bytes).map_err(|e| {
+        let e = e.to_string();
+        if e.contains("escape") {
+            format!("config.json is not valid: write folder paths with / instead of a single \\ ({e})")
+        } else {
+            format!("config.json is not valid JSON, fix it in Settings or delete it ({e})")
+        }
+    })?;
+    cfg.manifest_url = cfg.manifest_url.trim().to_string();
+    Ok(cfg)
 }
 
 pub fn save(path: &Path, cfg: &Config) -> Result<(), String> {
@@ -116,6 +134,17 @@ mod tests {
         let c2 = load(&p).unwrap();
         assert_eq!(c2.game_dir, "X");
         assert_eq!(c2.manifest_url, DEFAULT_MANIFEST_URL);
+    }
+
+    #[test]
+    fn tolerates_bom_and_stray_spaces_and_explains_backslashes() {
+        let d = tmp("bom");
+        let p = d.join("config.json");
+        std::fs::write(&p, b"\xef\xbb\xbf{\"manifest_url\":\" https://x.dev/m.json \"}").unwrap();
+        assert_eq!(load(&p).unwrap().manifest_url, "https://x.dev/m.json");
+        std::fs::write(&p, br#"{"game_dir":"C:\Users\x"}"#).unwrap();
+        let err = load(&p).unwrap_err();
+        assert!(err.contains("instead of a single"), "{err}");
     }
 
     #[test]

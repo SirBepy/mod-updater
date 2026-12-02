@@ -26,6 +26,11 @@ pub struct Manifest {
     pub files: Vec<FileEntry>,
     #[serde(default)]
     pub remove: Vec<String>,
+    /// Optional: what the pack runs on (`26.3`, `fabric`), used to find the instance.
+    #[serde(default)]
+    pub minecraft: Option<String>,
+    #[serde(default)]
+    pub loader: Option<String>,
 }
 
 /// Parses and fully validates a manifest. Unknown fields are ignored so a newer generator

@@ -15,6 +15,12 @@ pub struct State {
     /// Set when an install could not finish because a file was locked; holds the target version.
     #[serde(default)]
     pub pending_version: Option<String>,
+    /// The folder the last check worked on, and how to name it in the menu (so the menu can
+    /// show and open it before, or without, a new check).
+    #[serde(default)]
+    pub target_dir: Option<String>,
+    #[serde(default)]
+    pub target_label: Option<String>,
 }
 
 /// Unreadable or missing state is treated as a fresh install: every file is re-verified

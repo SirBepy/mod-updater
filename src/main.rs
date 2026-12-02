@@ -4,15 +4,18 @@
 
 #![windows_subsystem = "windows"]
 
+mod dialogs;
+
 use mod_updater::config::{self, AppPaths, Config};
-use mod_updater::detect;
+use mod_updater::detect::{self, Candidate, Roots};
 use mod_updater::install::{self, Outcome};
 use mod_updater::state;
+use mod_updater::text::{menu_escape, wrap};
 use mod_updater::timefmt;
 use mod_updater::win::{fill_wide, wide};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -35,7 +38,10 @@ const ID_SETTINGS: usize = 1004;
 const ID_AUTOSTART: usize = 1005;
 const ID_OPEN: usize = 1006;
 const ID_QUIT: usize = 1007;
-const ID_GAME_EDIT: usize = 1008;
+const ID_PICK: usize = 1008;
+const ID_LOG: usize = 1009;
+const ID_DETAILS: usize = 1010;
+const ID_AUTO: usize = 1011;
 const ID_GAME_BASE: usize = 2000;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -53,9 +59,24 @@ static PATHS: OnceLock<AppPaths> = OnceLock::new();
 static BUSY: AtomicBool = AtomicBool::new(false);
 static MANUAL: AtomicBool = AtomicBool::new(false);
 static QUIT_AFTER: AtomicBool = AtomicBool::new(false);
+static IN_MENU: AtomicBool = AtomicBool::new(false);
+static DONE_WAITING: AtomicBool = AtomicBool::new(false);
 static TIP: AtomicU8 = AtomicU8::new(Tip::Updating as u8);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static RESULT: Mutex<Option<Result<Outcome, String>>> = Mutex::new(None);
+static PROBLEM: Mutex<Option<Problem>> = Mutex::new(None);
+
+/// Why the last check did not end with the pack up to date.
+#[derive(Clone)]
+struct Problem {
+    reason: String,
+    /// False when it is only waiting for a file to be released.
+    failed: bool,
+}
+
+fn problem() -> Option<Problem> {
+    PROBLEM.lock().unwrap().clone()
+}
 
 fn paths() -> &'static AppPaths {
     PATHS.get().expect("paths initialised in main")
@@ -74,12 +95,16 @@ fn tip_now() -> Tip {
     }
 }
 
-fn tip_text(t: Tip) -> &'static str {
+fn tip_text(t: Tip) -> String {
     match t {
-        Tip::UpToDate => "Mod Updater: up to date",
-        Tip::Available => "Mod Updater: update available",
-        Tip::Updating => "Mod Updater: updating",
-        Tip::Failed => "Mod Updater: last check failed (see log)",
+        Tip::UpToDate => "Mod Updater: up to date".into(),
+        Tip::Available => "Mod Updater: update available (right-click for why)".into(),
+        Tip::Updating => "Mod Updater: updating".into(),
+        // The shell cuts this at 127 characters; the menu has the whole reason.
+        Tip::Failed => match problem() {
+            Some(p) => format!("Mod Updater failed: {}", p.reason),
+            None => "Mod Updater: last check failed (right-click for why)".into(),
+        },
     }
 }
 
@@ -169,7 +194,7 @@ unsafe fn put_icon(hwnd: HWND, add: bool) {
     n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     n.uCallbackMessage = WM_TRAY;
     n.hIcon = make_icon(t);
-    fill_wide(&mut n.szTip, tip_text(t));
+    fill_wide(&mut n.szTip, &tip_text(t));
     Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &n);
     DestroyIcon(n.hIcon); // the shell keeps its own copy
 }
@@ -225,28 +250,36 @@ unsafe fn on_done(hwnd: HWND) {
     let manual = MANUAL.load(Ordering::SeqCst);
     let res = RESULT.lock().unwrap().take();
     let Some(res) = res else { return };
-    let (tip, message): (Tip, Option<String>) = match &res {
+    let target = state::load(&paths().state).target_label.unwrap_or_default();
+    let mut ask_for_folder = None;
+    let (tip, found_problem, message): (Tip, Option<Problem>, Option<String>) = match res {
         Ok(Outcome::Updated { name, version, rollback, .. }) => {
             log(&format!("updated {name} to {version}"));
-            let verb = if *rollback { "Rolled back" } else { "Updated" };
-            (Tip::UpToDate, Some(format!("{verb} {name} to {version}, restart the game to use it")))
+            let verb = if rollback { "Rolled back" } else { "Updated" };
+            (Tip::UpToDate, None, Some(format!("{verb} {name} to {version} in {target}, restart the game to use it")))
         }
         Ok(Outcome::UpToDate { name, version }) => {
             log(&format!("up to date: {name} {version}"));
-            (Tip::UpToDate, manual.then(|| format!("Already up to date ({name} {version})")))
+            (Tip::UpToDate, None, manual.then(|| format!("Already up to date ({name} {version}) in {target}")))
         }
         Ok(Outcome::Pending { name, version, reason }) => {
             log(&format!("pending {name} {version}: {reason}"));
-            (
-                Tip::Available,
-                Some(format!("{name} {version} is ready but a file is in use. Close the game, then click the icon again.")),
-            )
+            let m = format!("{name} {version} is not installed yet: {reason}");
+            (Tip::Available, Some(Problem { reason, failed: false }), Some(m))
         }
+        Ok(Outcome::NeedGameDir(need)) => {
+            log(&format!("need game folder: {}", need.reason));
+            ask_for_folder = Some((need.reason.clone(), picker_start(&need.found)));
+            (Tip::Failed, Some(Problem { reason: need.reason, failed: true }), None)
+        }
+        // Also after the startup check: a red icon alone tells nobody what to fix.
         Err(e) => {
             log(&format!("check failed: {e}"));
-            (Tip::Failed, manual.then(|| format!("Update failed: {e}")))
+            let m = format!("Update failed: {e}");
+            (Tip::Failed, Some(Problem { reason: e, failed: true }), Some(m))
         }
     };
+    *PROBLEM.lock().unwrap() = found_problem;
     TIP.store(tip as u8, Ordering::SeqCst);
     put_icon(hwnd, false);
     if QUIT_AFTER.load(Ordering::SeqCst) {
@@ -256,13 +289,88 @@ unsafe fn on_done(hwnd: HWND) {
     if let Some(m) = message {
         toast(hwnd, &m);
     }
+    if let Some((reason, start)) = ask_for_folder {
+        toast(hwnd, &reason);
+        choose_game_dir(hwnd, &reason, &start);
+    }
     trim_memory();
+}
+
+// ---------- game folder ----------
+
+/// Where the folder picker opens: next to the folders launchers were found to use.
+fn picker_start(found: &[Candidate]) -> PathBuf {
+    let roots = Roots::from_env();
+    let profiles = roots.appdata.join("ModrinthApp").join("profiles");
+    match found.first().and_then(detect::instances_folder) {
+        Some(p) => p.to_path_buf(),
+        None if profiles.is_dir() => profiles,
+        None => roots.appdata,
+    }
+}
+
+unsafe fn choose_game_dir(hwnd: HWND, message: &str, start: &Path) {
+    if dialogs::is_open() {
+        dialogs::focus();
+        return;
+    }
+    loop {
+        let title = "Choose the Minecraft folder to update (the one with mods in it)";
+        let picked = match dialogs::pick_folder(title, message, start) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                log("folder picker closed without a choice");
+                if problem().is_some_and(|p| p.failed) {
+                    toast(hwnd, "Nothing was updated. Right-click the icon and choose \"Choose game folder...\".");
+                }
+                return;
+            }
+            Err(code) => {
+                let m = format!("Could not open the folder picker (error {code:#010x}). Set game_dir under Settings.");
+                log(&m);
+                toast(hwnd, &m);
+                return;
+            }
+        };
+        let dir = detect::normalize_picked(&picked);
+        let doubt = format!(
+            "{} does not look like a Minecraft folder (no mods, saves or options.txt).\n\nUse it anyway?",
+            dir.display()
+        );
+        if detect::looks_like_game_dir(&dir) || dialogs::ask(&doubt) {
+            set_game_dir(hwnd, dir.to_string_lossy().into_owned());
+            return;
+        }
+    }
+}
+
+/// Saves the folder (empty = automatic) and checks it right away.
+unsafe fn set_game_dir(hwnd: HWND, dir: String) {
+    let saved = load_config().and_then(|mut cfg| {
+        cfg.game_dir = dir.clone();
+        config::save(&paths().config, &cfg)
+    });
+    match saved {
+        Ok(()) => {
+            log(&format!("game folder set to {}", if dir.is_empty() { "automatic" } else { &dir }));
+            start_check(hwnd, true);
+        }
+        Err(e) => {
+            log(&format!("could not save settings: {e}"));
+            toast(hwnd, &format!("Could not save settings: {e}"));
+        }
+    }
 }
 
 // ---------- menu ----------
 
+/// The configured folder, else the one the last check picked by itself.
 fn current_game_dir(cfg: &Config) -> Option<PathBuf> {
-    install::resolve_game_dir(cfg, &install::appdata_dir(), None).ok()
+    let set = cfg.game_dir.trim();
+    if !set.is_empty() {
+        return Some(PathBuf::from(set));
+    }
+    state::load(&paths().state).target_dir.map(PathBuf::from)
 }
 
 fn last_updated_line() -> String {
@@ -287,50 +395,86 @@ unsafe fn show_menu(hwnd: HWND) {
     let st = state::load(&paths().state);
     let menu = CreatePopupMenu();
     let busy = BUSY.load(Ordering::SeqCst);
+    let found_problem = problem();
+    if let Some(p) = &found_problem {
+        // Enabled items: a disabled menu line is drawn too faint to read. Any of them opens
+        // the full text.
+        add_item(menu, 0, ID_DETAILS, if p.failed { "Last check failed:" } else { "Update is waiting:" });
+        for line in wrap(&p.reason, 64, 6) {
+            add_item(menu, 0, ID_DETAILS, &format!("    {}", menu_escape(&line)));
+        }
+        add_item(menu, 0, ID_DETAILS, "Show the full message...");
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    }
     add_item(menu, if busy { MF_GRAYED } else { 0 }, ID_CHECK, if busy { "Checking..." } else { "Check for updates now" });
     add_item(menu, MF_GRAYED, ID_LAST, &last_updated_line());
-    if let Some(p) = &st.pending_version {
-        add_item(menu, MF_GRAYED, ID_PENDING, &format!("Pending {p}: close the game, then check again"));
+    if let Some(label) = &st.target_label {
+        add_item(menu, MF_DISABLED, 0, &format!("Updating: {}", menu_escape(label)));
+    }
+    if let (Some(v), None) = (&st.pending_version, &found_problem) {
+        add_item(menu, MF_GRAYED, ID_PENDING, &format!("Pending {v}: close the game, then check again"));
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    add_item(menu, 0, ID_SETTINGS, "Settings...");
 
+    let gray_if_busy = if busy { MF_GRAYED } else { 0 };
+    add_item(menu, gray_if_busy, ID_PICK, "Choose game folder...");
     let sub = CreatePopupMenu();
-    let cands = detect::candidates(&install::appdata_dir());
+    let cands = detect::candidates(&Roots::from_env());
+    let automatic = cfg.game_dir.trim().is_empty();
+    add_item(sub, if automatic { MF_CHECKED } else { 0 }, ID_AUTO, "Automatic (the one played last)");
+    AppendMenuW(sub, MF_SEPARATOR, 0, null());
     let current = current_game_dir(&cfg);
     for (i, c) in cands.iter().take(30).enumerate() {
-        let checked = current.as_ref().is_some_and(|d| d == &c.dir);
-        add_item(sub, if checked { MF_CHECKED } else { 0 }, ID_GAME_BASE + i, &c.label());
+        let checked = !automatic && current.as_ref().is_some_and(|d| d == &c.dir);
+        add_item(sub, if checked { MF_CHECKED } else { 0 }, ID_GAME_BASE + i, &menu_escape(&c.label()));
     }
     if cands.is_empty() {
         add_item(sub, MF_GRAYED, 0, "(no launcher instances found)");
     }
-    AppendMenuW(sub, MF_SEPARATOR, 0, null());
-    add_item(sub, 0, ID_GAME_EDIT, "Other folder: edit config.json...");
     let sub_title = wide("Game folder");
-    AppendMenuW(menu, MF_POPUP | MF_STRING, sub as usize, sub_title.as_ptr());
+    AppendMenuW(menu, MF_POPUP | MF_STRING | gray_if_busy, sub as usize, sub_title.as_ptr());
 
-    add_item(menu, if autostart_enabled() { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
     add_item(menu, 0, ID_OPEN, "Open mods folder");
+    add_item(menu, 0, ID_LOG, "Open log");
+    add_item(menu, 0, ID_SETTINGS, "Settings...");
+    add_item(menu, if autostart_enabled() { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add_item(menu, 0, ID_QUIT, "Quit");
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd); // required so the menu closes when the user clicks elsewhere
+    IN_MENU.store(true, Ordering::SeqCst);
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, null());
     PostMessageW(hwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
     if cmd > 0 {
         handle_command(hwnd, cmd as usize, &cands);
     }
+    IN_MENU.store(false, Ordering::SeqCst);
+    if DONE_WAITING.swap(false, Ordering::SeqCst) {
+        PostMessageW(hwnd, WM_DONE, 0, 0);
+    }
     trim_memory();
 }
 
-unsafe fn handle_command(hwnd: HWND, cmd: usize, cands: &[detect::Candidate]) {
+unsafe fn handle_command(hwnd: HWND, cmd: usize, cands: &[Candidate]) {
     match cmd {
         ID_CHECK => start_check(hwnd, true),
-        ID_SETTINGS | ID_GAME_EDIT => open_settings(hwnd),
+        ID_SETTINGS => open_settings(hwnd),
+        ID_LOG => open_text(hwnd, &paths().log),
+        ID_DETAILS => {
+            if let Some(p) = problem() {
+                if dialogs::ask(&format!("{}\n\nOpen the log file?", p.reason)) {
+                    open_text(hwnd, &paths().log);
+                }
+            }
+        }
+        ID_PICK => {
+            let message = "Pick the folder of the Minecraft you play. Choosing it here replaces the automatic choice.";
+            choose_game_dir(hwnd, message, &picker_start(cands));
+        }
+        ID_AUTO => set_game_dir(hwnd, String::new()),
         ID_AUTOSTART => {
             let on = !autostart_enabled();
             if !set_autostart(on) {
@@ -349,19 +493,7 @@ unsafe fn handle_command(hwnd: HWND, cmd: usize, cands: &[detect::Candidate]) {
         }
         id if id >= ID_GAME_BASE => {
             if let Some(c) = cands.get(id - ID_GAME_BASE) {
-                match load_config() {
-                    Ok(mut cfg) => {
-                        cfg.game_dir = c.dir.to_string_lossy().into_owned();
-                        match config::save(&paths().config, &cfg) {
-                            Ok(()) => {
-                                log(&format!("game folder set to {}", cfg.game_dir));
-                                toast(hwnd, &format!("Game folder set to {}", c.label()));
-                            }
-                            Err(e) => toast(hwnd, &format!("Could not save settings: {e}")),
-                        }
-                    }
-                    Err(e) => toast(hwnd, &e),
-                }
+                set_game_dir(hwnd, c.dir.to_string_lossy().into_owned());
             }
         }
         _ => {}
@@ -378,7 +510,11 @@ unsafe fn shell_open(target: &str) -> bool {
 /// back to Notepad.
 unsafe fn open_settings(hwnd: HWND) {
     ensure_config_file();
-    let p = paths().config.to_string_lossy().into_owned();
+    open_text(hwnd, &paths().config);
+}
+
+unsafe fn open_text(hwnd: HWND, path: &Path) {
+    let p = path.to_string_lossy().into_owned();
     if !shell_open(&p) {
         let verb = wide("open");
         let exe = wide("notepad.exe");
@@ -396,9 +532,12 @@ unsafe fn open_mods_folder(hwnd: HWND) {
         Some(dir) => {
             let mods = dir.join("mods");
             let target = if mods.is_dir() { mods } else { dir };
-            shell_open(&target.to_string_lossy());
+            if !target.is_dir() || !shell_open(&target.to_string_lossy()) {
+                let m = format!("Could not open {}. Use \"Choose game folder...\" in the menu.", target.display());
+                toast(hwnd, &m);
+            }
         }
-        None => toast(hwnd, "No game folder set. Open Settings or pick one under Game folder."),
+        None => toast(hwnd, "No game folder yet. Use \"Choose game folder...\" in the menu."),
     }
 }
 
@@ -440,15 +579,29 @@ unsafe fn set_autostart(on: bool) -> bool {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TRAY => {
-            match (lp as u32) & 0xFFFF {
+            let event = (lp as u32) & 0xFFFF;
+            let clicked = matches!(event, WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU | NIN_BALLOONUSERCLICK);
+            if clicked && dialogs::is_open() {
+                dialogs::focus();
+                return 0;
+            }
+            match event {
                 WM_LBUTTONUP => start_check(hwnd, true),
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                // Clicking a failure notification opens the menu: reason, log, settings.
+                NIN_BALLOONUSERCLICK if problem().is_some() => show_menu(hwnd),
                 _ => {}
             }
             0
         }
         WM_DONE => {
-            on_done(hwnd);
+            // The menu (and any box opened from it) runs its own message loop. Handling the
+            // result inside it could stack the folder picker on top, so it waits.
+            if IN_MENU.load(Ordering::SeqCst) {
+                DONE_WAITING.store(true, Ordering::SeqCst);
+            } else {
+                on_done(hwnd);
+            }
             0
         }
         WM_DESTROY => {
@@ -466,8 +619,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 fn main() {
     unsafe {
-        // Single instance: a second launch just exits.
-        let name = wide("Local\\ModUpdaterSingleton");
+        // Single instance per data folder: a second launch just exits.
+        let suffix = match std::env::var_os("MOD_UPDATER_HOME") {
+            Some(home) => format!("-{}", mod_updater::sha::hash_bytes(home.to_string_lossy().as_bytes())),
+            None => String::new(),
+        };
+        let name = wide(&format!("Local\\ModUpdaterSingleton{suffix}"));
         let mutex = CreateMutexW(null(), 0, name.as_ptr());
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
@@ -492,7 +649,7 @@ fn main() {
             return;
         }
         put_icon(hwnd, true);
-        log("started");
+        log(concat!("started v", env!("CARGO_PKG_VERSION")));
         start_check(hwnd, false);
 
         let mut msg: MSG = zeroed();

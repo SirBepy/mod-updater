@@ -8,7 +8,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::*;
 
-const USER_AGENT: &str = "ModUpdater/0.1";
+const USER_AGENT: &str = concat!("ModUpdater/", env!("CARGO_PKG_VERSION"));
 const MAX_REDIRECTS: u32 = 5;
 
 #[derive(Debug, PartialEq)]
@@ -83,9 +83,24 @@ impl Drop for Handle {
     }
 }
 
+/// Plain words for the WinHTTP codes a home connection actually produces.
+fn winhttp_hint(code: u32) -> &'static str {
+    match code {
+        12002 => "the server took too long to answer",
+        12007 => "server name not found: check your internet connection or DNS",
+        12029 => "could not connect: check your internet, firewall or antivirus",
+        12030 | 12152 => "the connection was interrupted: a firewall, antivirus or proxy may be interfering",
+        12156 => "the link redirected too many times",
+        12037 | 12038 | 12045 | 12175 => {
+            "secure connection failed: check the PC date and time; antivirus HTTPS scanning or a proxy can cause this"
+        }
+        _ => "network error",
+    }
+}
+
 fn last_error(what: &str) -> String {
     let code = unsafe { GetLastError() };
-    format!("{what} failed (WinHTTP error {code})")
+    format!("{} ({what} failed, WinHTTP error {code})", winhttp_hint(code))
 }
 
 /// GETs `url`, passing body chunks to `sink`. Fails on any non-200 status, on a final URL
@@ -272,6 +287,12 @@ mod tests {
         ] {
             assert!(parse_url(bad).is_err(), "should reject {bad:?}");
         }
+    }
+
+    #[test]
+    fn network_codes_are_explained() {
+        assert!(winhttp_hint(12007).contains("internet"));
+        assert!(winhttp_hint(12175).contains("date and time"));
     }
 
     #[test]
