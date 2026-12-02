@@ -33,8 +33,8 @@ public static class U32 {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-    // FindWindow did not see this hidden window from a PowerShell tool session, EnumWindows does.
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    // FindWindow did not see this hidden window from a PowerShell tool session, EnumWindows does.
     public static List<IntPtr> Find(string cls, uint pid, bool visibleOnly) {
         var found = new List<IntPtr>();
         EnumWindows((h, l) => {

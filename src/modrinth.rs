@@ -108,7 +108,6 @@ pub fn custom_dir(app_db: &Path) -> Option<PathBuf> {
 pub struct Instance {
     /// Folder name under `profiles/`.
     pub folder: String,
-    pub name: String,
     pub minecraft: Option<String>,
     pub loader: Option<String>,
     /// Unix seconds.
@@ -120,19 +119,18 @@ pub fn instances(app_db: &Path) -> Vec<Instance> {
     if !app_db.is_file() {
         return Vec::new();
     }
-    const CURRENT: &str = "SELECT i.path, i.name, c.game_version, c.loader, i.last_played FROM instances i \
+    const CURRENT: &str = "SELECT i.path, c.game_version, c.loader, i.last_played FROM instances i \
                            LEFT JOIN instance_content_sets c ON c.id = i.applied_content_set_id";
-    const OLDER: &str = "SELECT path, name, game_version, mod_loader, last_played FROM profiles";
+    const OLDER: &str = "SELECT path, game_version, mod_loader, last_played FROM profiles";
     let rows = query(app_db, OPEN_READONLY, CURRENT)
         .or_else(|| query(app_db, OPEN_READONLY, OLDER))
         .unwrap_or_default();
     rows.into_iter()
         .filter_map(|r| {
-            let [folder, name, minecraft, loader, last]: [String; 5] = r.try_into().ok()?;
+            let [folder, minecraft, loader, last]: [String; 4] = r.try_into().ok()?;
             let some = |s: String| (!s.is_empty()).then_some(s);
             Some(Instance {
                 folder,
-                name,
                 minecraft: some(minecraft),
                 loader: some(loader).map(|l| l.to_ascii_lowercase()),
                 last_played: last.parse::<u64>().ok().filter(|t| *t > 0),
@@ -186,7 +184,6 @@ mod tests {
             got[0],
             Instance {
                 folder: "P".into(),
-                name: "The Pack".into(),
                 minecraft: Some("26.3".into()),
                 loader: Some("fabric".into()),
                 last_played: Some(1796243715),

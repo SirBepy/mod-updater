@@ -187,10 +187,11 @@ pub struct Target<'a> {
 
 /// The instance to update: of those that can take the pack, the most recently played.
 ///
-/// An instance can take it if it already holds the pack's mods, or runs `target`. The name
-/// containing `hint` only counts where the launcher says nothing about what the instance
-/// runs (or the pack does not say what it needs). Instances already holding the mods are
-/// preferred over ones that merely could.
+/// An instance can take it if it runs `target`, or already holds the pack's mods and nothing
+/// the launcher records contradicts `target`: installing into another loader or Minecraft
+/// version would swap its jar for one it cannot load. The name containing `hint` only counts
+/// where the launcher says nothing about what the instance runs (or the pack does not say what
+/// it needs). Instances already holding the mods are preferred over ones that merely could.
 pub fn pick<'a>(
     cands: &'a [Candidate],
     hint: &str,
@@ -206,11 +207,17 @@ pub fn pick<'a>(
         }
         None => false,
     };
+    let contradicts = |c: &Candidate| {
+        target.is_some_and(|t| {
+            c.meta.loader.as_deref().is_some_and(|l| !l.eq_ignore_ascii_case(t.loader))
+                || c.meta.minecraft.as_deref().is_some_and(|v| v != t.minecraft)
+        })
+    };
     let silent = |c: &Candidate| target.is_none() || (c.meta.loader.is_none() && c.meta.minecraft.is_none());
     cands
         .iter()
         .map(|c| (holds_pack(c), c))
-        .filter(|(holds, c)| *holds || runs(c) || (silent(c) && named(c)))
+        .filter(|(holds, c)| runs(c) || (*holds && !contradicts(c)) || (silent(c) && named(c)))
         .max_by_key(|(holds, c)| (*holds, c.meta.last_played, named(c), std::cmp::Reverse(c.name.len())))
         .map(|(_, c)| c)
 }
@@ -368,6 +375,21 @@ mod tests {
         assert_eq!(picked(&r), Some("Has it".into()));
         put_jar(&r, "Played last", "classes-tree-1.1.0.jar");
         assert_eq!(picked(&r), Some("Played last".into()), "two hold it: the one played last");
+        cleanup(&r);
+    }
+
+    #[test]
+    fn holding_the_mod_does_not_override_another_version_or_loader() {
+        let r = tree("stale");
+        modrinth_db(
+            &r,
+            &[("Old version", "1.21", "fabric", 900), ("Forge", "26.3", "forge", 950), ("Playing", "26.3", "fabric", 300)],
+        );
+        put_jar(&r, "Old version", "classes-tree-1.0.0.jar");
+        put_jar(&r, "Forge", "classes-tree-1.1.0.jar");
+        assert_eq!(picked(&r), Some("Playing".into()));
+        std::fs::remove_dir_all(r.appdata.join("ModrinthApp/profiles/Playing")).unwrap();
+        assert_eq!(picked(&r), None, "only mismatched instances hold it: ask, do not guess");
         cleanup(&r);
     }
 

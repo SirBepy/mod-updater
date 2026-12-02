@@ -12,11 +12,11 @@ pub struct Config {
     /// Where the manifest JSON lives (HTTPS).
     #[serde(default = "default_url")]
     pub manifest_url: String,
-    /// Game folder (the one that contains `mods/`). Empty = autodetect from `instance_hint`.
+    /// Game folder (the one that contains `mods/`). Empty = autodetect on every check.
     #[serde(default)]
     pub game_dir: String,
-    /// Substring of the launcher instance name used by autodetect. Empty = use the
-    /// manifest's `name`.
+    /// Substring of the launcher instance name, for autodetect where a launcher does not say
+    /// what an instance runs. Empty = use the manifest's `name`.
     #[serde(default = "default_hint")]
     pub instance_hint: String,
     /// Testing only: allow plain http to 127.0.0.1/localhost.

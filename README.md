@@ -79,8 +79,9 @@ Files live in `%APPDATA%\ModUpdater\` (set `MOD_UPDATER_HOME` to use another fol
 ### Automatic game folder
 
 With `game_dir` empty, every check picks **the most recently played instance that can take the pack**:
-one that already holds the pack's mods (these are preferred), or one running the pack's loader and
-Minecraft version (for "Claude SMP": Fabric 26.3). The choice is not written to the config, so it
+one running the pack's loader and Minecraft version (for "Claude SMP": Fabric 26.3), or one that
+already holds the pack's mods, unless its launcher says it runs another loader or version. Instances
+holding the mods are preferred. The choice is not written to the config, so it
 follows what you play. If nothing fits, the folder picker opens.
 
 | Launcher | Where | Last played, loader and version from |
