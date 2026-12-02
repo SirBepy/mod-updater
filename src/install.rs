@@ -71,13 +71,13 @@ pub fn resolve_game_dir(cfg: &Config, roots: &Roots, m: &Manifest) -> Result<Gam
     if let Some(c) = detect::pick(&found, hint, target, |c| detect::has_pack_mods(&c.dir, &files, &m.remove)) {
         return Ok(GameDir { dir: c.dir.clone(), label: format!("{} (auto)", c.label()) });
     }
-    let needs = target.map(|t| format!(" runs {} {} or", t.loader, t.minecraft)).unwrap_or_default();
+    let needs = target.map(|t| format!(" (it needs {} {})", t.loader, t.minecraft)).unwrap_or_default();
     let reason = if found.is_empty() {
         "No Minecraft folder found (looked for Modrinth App, Prism, CurseForge and .minecraft). \
          Choose the folder that contains mods."
             .to_string()
     } else {
-        format!("None of the {} Minecraft folders found{needs} has the {} mods. Choose the folder you play.", found.len(), m.name)
+        format!("None of the {} Minecraft folders found fits the {} mods{needs}. Choose the folder you play.", found.len(), m.name)
     };
     Err(NoGameDir { reason, found })
 }
